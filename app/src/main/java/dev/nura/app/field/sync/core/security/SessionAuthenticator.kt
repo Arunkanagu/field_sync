@@ -9,6 +9,10 @@ import dev.nura.app.field.sync.data.dto.Envelope
 import dev.nura.app.field.sync.data.dto.HelloPayload
 import dev.nura.app.field.sync.data.dto.MessageType
 import dev.nura.app.field.sync.domain.model.Role
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.selects.select
 import java.security.PublicKey
 import java.util.Base64
 import java.util.UUID
@@ -142,6 +146,12 @@ class SessionAuthenticator(
         return HandshakeResult(peerHello.identity, transferId, newlyPaired)
     }
 
+    /**
+     * User-approved pairing. Each side sends PAIR_CONFIRM (or CANCEL) as soon as its own user
+     * decides, so the other side's answer can arrive while this user is still looking at the
+     * code. It is read in parallel: a rejection or a dropped connection closes the local prompt
+     * at once instead of leaving it open for a phone that has already gone.
+     */
     private suspend fun pair(
         channel: MessageChannel,
         peer: PeerIdentity,
@@ -149,30 +159,48 @@ class SessionAuthenticator(
         transcript: ByteArray,
         ownLabel: String,
         peerLabel: String,
-    ): ByteArray {
-        val approved = approvePairing(PairingRequest(peer, SessionCrypto.pairingCode(shared, transcript)))
-        if (!approved) {
-            channel.trySendError("PAIRING_REJECTED", "Pairing was rejected.")
-            throw PairingRejectedException("Pairing was not approved on this device.")
-        }
+    ): ByteArray = coroutineScope {
         val confirmKey = SessionCrypto.pairingConfirmKey(shared, transcript)
-        channel.send(channel.message(MessageType.PAIR_CONFIRM).copy(auth = mac(confirmKey, ownLabel, transcript)))
-
         channel.setReadTimeout(pairingReadTimeoutMs)
-        val reply = try {
-            channel.receive()
-        } finally {
-            channel.setReadTimeout(normalReadTimeoutMs)
+        val peerAnswer = async(Dispatchers.IO) { runCatching { channel.receive() } }
+        val approval = async { approvePairing(PairingRequest(peer, SessionCrypto.pairingCode(shared, transcript))) }
+        try {
+            // Whichever comes first: this user's decision, or the other phone's answer.
+            val earlyAnswer = select {
+                approval.onAwait { null }
+                peerAnswer.onAwait { it }
+            }
+            if (earlyAnswer != null) {
+                val reply = earlyAnswer.getOrElse { e -> throw PairingRejectedException("The other device left before the code was confirmed.", e) }
+                if (reply.messageType != MessageType.PAIR_CONFIRM) {
+                    approval.cancel()
+                    throwForPairingReply(reply.messageType)
+                }
+            }
+            if (!approval.await()) {
+                channel.trySendError("PAIRING_REJECTED", "Pairing was rejected.")
+                throw PairingRejectedException("Pairing was not approved on this device.")
+            }
+            channel.send(channel.message(MessageType.PAIR_CONFIRM).copy(auth = mac(confirmKey, ownLabel, transcript)))
+            val reply = peerAnswer.await().getOrElse { e -> throw e }
+            if (reply.messageType != MessageType.PAIR_CONFIRM) throwForPairingReply(reply.messageType)
+            verifyMac(reply.auth, confirmKey, peerLabel, transcript)
+        } catch (e: Throwable) {
+            // The reader may still be blocked on the socket; closing it lets this scope finish now.
+            approval.cancel()
+            channel.close()
+            throw e
         }
-        when (reply.messageType) {
-            MessageType.PAIR_CONFIRM -> verifyMac(reply.auth, confirmKey, peerLabel, transcript)
-            MessageType.CANCEL -> throw PairingRejectedException("Pairing was rejected on the other device.")
-            else -> throw ProtocolViolationException("unexpected ${reply.messageType} during pairing")
-        }
+        channel.setReadTimeout(normalReadTimeoutMs)
 
         val secret = SessionCrypto.pairingSecret(shared, transcript)
         trustStore.saveTrustedPeer(peer, secret)
-        return secret
+        secret
+    }
+
+    private fun throwForPairingReply(type: MessageType?): Nothing = when (type) {
+        MessageType.CANCEL -> throw PairingRejectedException("Pairing was rejected on the other device.")
+        else -> throw ProtocolViolationException("unexpected $type during pairing")
     }
 
     private class ParsedHello(val identity: PeerIdentity, val publicKey: PublicKey)

@@ -3,54 +3,74 @@ package dev.nura.app.field.sync.feature.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dev.nura.app.field.sync.core.database.AppDatabase
 import dev.nura.app.field.sync.core.device.DeviceSettingsRepository
+import dev.nura.app.field.sync.core.security.PairingManager
+import dev.nura.app.field.sync.core.sync.SyncManager
 import dev.nura.app.field.sync.core.util.runSuspendCatching
-import dev.nura.app.field.sync.domain.model.Role
+import dev.nura.app.field.sync.domain.model.DeviceProfile
+import dev.nura.app.field.sync.domain.model.TrustedDevice
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 data class SettingsUiState(
-    val deviceId: String = "",
-    val deviceRole: Role? = null,
-    val savedDeviceName: String = "",
-    val deviceNameDraft: String = "",
+    val profile: DeviceProfile? = null,
+    val tableCount: Int = DeviceSettingsRepository.DEFAULT_TABLE_COUNT,
+    val devices: List<TrustedDevice> = emptyList(),
+    val resetting: Boolean = false,
     val message: String? = null,
 )
 
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
     private val deviceSettings: DeviceSettingsRepository,
+    private val pairingManager: PairingManager,
+    private val syncManager: SyncManager,
+    private val database: AppDatabase,
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(SettingsUiState())
-    val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
+    private val transient = MutableStateFlow(SettingsUiState())
 
-    init {
+    val state: StateFlow<SettingsUiState> = combine(
+        deviceSettings.profile,
+        deviceSettings.tableCount,
+        pairingManager.observeDevices(),
+        transient,
+    ) { profile, tables, devices, t ->
+        t.copy(profile = profile, tableCount = tables, devices = devices)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUiState())
+
+    fun setTableCount(count: Int) {
+        viewModelScope.launch { deviceSettings.setTableCount(count) }
+    }
+
+    fun forget(device: TrustedDevice) {
         viewModelScope.launch {
-            val deviceId = deviceSettings.getOrCreateDeviceId()
-            _uiState.update {
-                it.copy(deviceId = deviceId, deviceNameDraft = deviceSettings.deviceName.first())
-            }
-            combine(deviceSettings.deviceName, deviceSettings.deviceRole, ::Pair).collect { (name, role) ->
-                _uiState.update { it.copy(savedDeviceName = name, deviceRole = role) }
-            }
+            runSuspendCatching { pairingManager.forget(device.deviceId) }
+                .onSuccess { transient.update { it.copy(message = "${device.displayName} forgotten. Linking again asks for the code.") } }
+                .onFailure { e -> transient.update { it.copy(message = e.message) } }
         }
     }
 
-    fun onDeviceNameChange(value: String) = _uiState.update { it.copy(deviceNameDraft = value, message = null) }
-
-    fun saveDeviceName() {
-        val draft = _uiState.value.deviceNameDraft
+    /** Erases every order, the menu, linked phones and the profile. The app returns to setup. */
+    fun reset() {
+        transient.update { it.copy(resetting = true) }
         viewModelScope.launch {
-            val message = runSuspendCatching { deviceSettings.setDeviceName(draft) }
-                .fold(onSuccess = { "Device name saved." }, onFailure = { it.message })
-            _uiState.update { it.copy(message = message) }
+            runSuspendCatching {
+                syncManager.shutdown()
+                withContext(Dispatchers.IO) { database.clearAllTables() }
+                deviceSettings.clear()
+            }.onFailure { e -> transient.update { it.copy(resetting = false, message = e.message) } }
         }
     }
+
+    fun dismissMessage() = transient.update { it.copy(message = null) }
 }

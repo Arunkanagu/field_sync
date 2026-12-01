@@ -8,8 +8,12 @@ import dev.nura.app.field.sync.core.transport.TransferException
 import dev.nura.app.field.sync.data.dto.MessageType
 import dev.nura.app.field.sync.data.dto.SyncRequestPayload
 import dev.nura.app.field.sync.domain.model.Role
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -30,7 +34,7 @@ import java.util.UUID
 class SessionAuthenticatorTest {
 
     private val admin = LocalIdentity(UUID.randomUUID().toString(), "Admin Phone", Role.ADMIN)
-    private val manager = LocalIdentity(UUID.randomUUID().toString(), "Manager Phone", Role.MANAGER)
+    private val manager = LocalIdentity(UUID.randomUUID().toString(), "Waiter Phone", Role.WAITER)
     private val adminStore = InMemoryTrustStore()
     private val managerStore = InMemoryTrustStore()
     private val gson = GsonProvider.create()
@@ -41,7 +45,8 @@ class SessionAuthenticatorTest {
 
     @Test
     fun firstContact_pairsWithMatchingCodes_thenExchangesEncryptedMessages() = runBlocking {
-        val codes = mutableListOf<String>()
+        // Both sides run on different IO threads, so the shared list must be thread-safe.
+        val codes = java.util.concurrent.CopyOnWriteArrayList<String>()
         val (server, client) = channels()
 
         val serverResult = async(Dispatchers.IO) {
@@ -94,6 +99,53 @@ class SessionAuthenticatorTest {
         assertTrue(clientError is PairingRejectedException)
         assertEquals(null, adminStore.trustedSecret(manager.deviceId))
         assertEquals(null, managerStore.trustedSecret(admin.deviceId))
+    }
+
+    @Test
+    fun otherSideRejects_closesThisSidesPromptAtOnce() = runBlocking {
+        val (server, client) = channels()
+        val promptCancelled = CompletableDeferred<Unit>()
+        // The hub's user never answers; only the other phone's "Reject" can end this.
+        val neverAnswers: suspend (PairingRequest) -> Boolean = {
+            try {
+                awaitCancellation()
+            } finally {
+                promptCancelled.complete(Unit)
+            }
+        }
+        val started = System.nanoTime()
+        val serverResult = async(Dispatchers.IO) {
+            runCatching { SessionAuthenticator(admin, adminStore, neverAnswers).runAsServer(server) }
+        }
+        val clientError = withContext(Dispatchers.IO) {
+            runCatching { SessionAuthenticator(manager, managerStore, { false }).runAsClient(client) }
+        }.exceptionOrNull()
+
+        val serverError = withTimeout(3_000) { serverResult.await() }.exceptionOrNull()
+        withTimeout(1_000) { promptCancelled.await() }
+        assertTrue("was $serverError", serverError is PairingRejectedException)
+        assertTrue(clientError is PairingRejectedException)
+        assertTrue("took too long", System.nanoTime() - started < 3_000_000_000L)
+        assertEquals(null, adminStore.trustedSecret(manager.deviceId))
+    }
+
+    @Test
+    fun otherSideAnswersFirst_pairingStillCompletes() = runBlocking {
+        val (server, client) = channels()
+        val serverMayAnswer = CompletableDeferred<Boolean>()
+        val serverResult = async(Dispatchers.IO) {
+            SessionAuthenticator(admin, adminStore, { serverMayAnswer.await() }).runAsServer(server)
+        }
+        // The client approves immediately; its confirmation waits on the server's socket.
+        val clientResult = async(Dispatchers.IO) {
+            SessionAuthenticator(manager, managerStore, { true }).runAsClient(client)
+        }
+        delay(300)
+        serverMayAnswer.complete(true)
+
+        assertTrue(clientResult.await().newlyPaired)
+        assertTrue(serverResult.await().newlyPaired)
+        assertTrue(adminStore.trustedSecret(manager.deviceId)!!.contentEquals(managerStore.trustedSecret(admin.deviceId)))
     }
 
     @Test

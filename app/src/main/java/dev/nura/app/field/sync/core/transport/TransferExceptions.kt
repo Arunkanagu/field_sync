@@ -16,4 +16,5 @@ class AuthenticationFailedException(message: String) : TransferException(message
 class RemoteAbortException(message: String) : TransferException(message)
 
 /** A user declined (or did not confirm) pairing. */
-class PairingRejectedException(message: String) : TransferException(message)
+class PairingRejectedException(message: String, cause: Throwable? = null) : TransferException(message, cause)
+

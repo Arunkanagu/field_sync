@@ -5,9 +5,6 @@ import dev.nura.app.field.sync.core.database.dao.SyncDao
 import dev.nura.app.field.sync.core.database.entity.SyncStateEntity
 import dev.nura.app.field.sync.core.database.entity.TrustedDeviceEntity
 import dev.nura.app.field.sync.core.database.entity.toDomain
-import dev.nura.app.field.sync.data.local.AuditLogger
-import dev.nura.app.field.sync.domain.auth.SessionManager
-import dev.nura.app.field.sync.domain.model.Permission
 import dev.nura.app.field.sync.domain.model.SyncEntityType
 import dev.nura.app.field.sync.domain.model.SyncStatus
 import dev.nura.app.field.sync.domain.model.TrustStatus
@@ -28,8 +25,6 @@ class PairingManager @Inject constructor(
     private val syncDao: SyncDao,
     private val keyWrapper: KeyWrapper,
     private val transaction: TransactionRunner,
-    private val audit: AuditLogger,
-    private val sessionManager: SessionManager,
     private val clock: Clock,
 ) : PeerTrustStore {
 
@@ -57,20 +52,17 @@ class PairingManager @Inject constructor(
             SyncEntityType.entries.forEach { type ->
                 syncDao.upsertSyncState(SyncStateEntity(peer.deviceId, type, lastAckedSeq = 0, SyncStatus.IDLE, now))
             }
-            audit.log("DEVICE_PAIRED", "DEVICE", peer.deviceId, "${peer.name} (${peer.role.displayName})")
         }
     }
 
     fun observeDevices(): Flow<List<TrustedDevice>> =
         syncDao.observeDevices().map { devices -> devices.map { it.toDomain() } }
 
-    /** Revokes trust; future sessions from this device are rejected until it is paired again. */
-    suspend fun revoke(deviceId: String) {
-        sessionManager.requirePermission(Permission.RECEIVE_DATA)
+    /** Forgets a phone. The next link with it asks for the pairing code again. */
+    suspend fun forget(deviceId: String) {
         transaction.run {
-            val device = syncDao.findDevice(deviceId) ?: return@run
-            syncDao.upsertDevice(device.copy(status = TrustStatus.REVOKED))
-            audit.log("DEVICE_REVOKED", "DEVICE", deviceId, device.displayName)
+            syncDao.deleteSyncStates(deviceId)
+            syncDao.deleteDevice(deviceId)
         }
     }
 }

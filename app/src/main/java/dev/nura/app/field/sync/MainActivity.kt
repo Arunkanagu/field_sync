@@ -5,7 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import dagger.hilt.android.AndroidEntryPoint
-import dev.nura.app.field.sync.navigation.FieldSyncRoot
+import dev.nura.app.field.sync.navigation.AppRoot
 import dev.nura.app.field.sync.ui.theme.FieldSyncTheme
 
 @AndroidEntryPoint
@@ -15,7 +15,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             FieldSyncTheme {
-                FieldSyncRoot()
+                AppRoot()
             }
         }
     }

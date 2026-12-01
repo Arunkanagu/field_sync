@@ -9,7 +9,6 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
-import java.net.SocketTimeoutException
 
 /**
  * Opens the TCP connection over an established Wi-Fi Direct group. The Group Owner (a network
@@ -24,19 +23,20 @@ object TcpConnector {
     private const val CONNECT_TIMEOUT_MS = 5_000
     private const val RETRY_DELAY_MS = 1_000L
 
-    /** Group Owner side: waits for one client. */
-    fun accept(port: Int = PORT, timeoutMs: Int, onOpened: (Closeable) -> Unit): Socket =
-        ServerSocket().use { server ->
-            onOpened(server)
-            server.reuseAddress = true
-            server.bind(InetSocketAddress(port))
-            server.soTimeout = timeoutMs
-            try {
-                server.accept()
-            } catch (e: SocketTimeoutException) {
-                throw TransferException("The other device did not connect in time.", e)
-            }
-        }.also { it.tcpNoDelay = true }
+    /**
+     * Group Owner side: a listening socket kept open for the whole link, so several phones can
+     * connect at once. [ServerSocket.accept] wakes up every [pollMs] so the caller can stop.
+     */
+    fun listen(port: Int = PORT, pollMs: Int): ServerSocket = ServerSocket().apply {
+        try {
+            reuseAddress = true
+            bind(InetSocketAddress(port))
+            soTimeout = pollMs
+        } catch (e: IOException) {
+            runCatching { close() }
+            throw e
+        }
+    }
 
     /** Client side: retries until the Group Owner's server socket is listening or [timeoutMs] passes. */
     suspend fun connect(
@@ -61,6 +61,6 @@ object TcpConnector {
                 delay(RETRY_DELAY_MS)
             }
         }
-        throw TransferException("Could not reach the other device. Make sure FieldSync is open on it.", lastError)
+        throw TransferException("Could not reach the other device. Make sure TableSync is open on it.", lastError)
     }
 }
