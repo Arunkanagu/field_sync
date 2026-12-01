@@ -180,9 +180,9 @@ class TableViewModel @Inject constructor(
                 orders.sendToKitchen(setOf(id))
             }
                 .onSuccess {
-                    composer.update {
-                        it.copy(busy = false, dirty = false, lines = emptyMap(), note = "", done = "Table $table sent to the kitchen")
-                    }
+                    // The screen closes now. Keep the lines (and the buttons disabled) for the exit
+                    // animation instead of flashing an empty "No dishes yet" table.
+                    composer.update { it.copy(dirty = false, done = "Table $table sent to the kitchen") }
                 }
                 .onFailure { e -> composer.update { it.copy(busy = false, message = e.message) } }
         }
