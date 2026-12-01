@@ -15,9 +15,9 @@ import dev.nura.app.field.sync.MainActivity
 import dev.nura.app.field.sync.R
 
 /**
- * Keeps the process in the foreground while a device-to-device transfer runs, so screen lock or
- * switching apps does not kill an active socket. It does no work itself: [SyncManager] owns the
- * session and starts/stops this service around it.
+ * Keeps the process in the foreground while a device link is up, so screen lock or switching apps
+ * does not kill the socket mid-order. It does no work itself: [SyncManager] owns the link and
+ * starts/stops this service around it.
  */
 class TransferService : Service() {
 
@@ -27,7 +27,7 @@ class TransferService : Service() {
         val manager = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             manager.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "Device transfers", NotificationManager.IMPORTANCE_LOW),
+                NotificationChannel(CHANNEL_ID, "Device link", NotificationManager.IMPORTANCE_LOW),
             )
         }
         val openApp = PendingIntent.getActivity(
@@ -38,8 +38,8 @@ class TransferService : Service() {
         )
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_sync)
-            .setContentTitle("FieldSync transfer in progress")
-            .setContentText("Keep both phones close together until the transfer finishes.")
+            .setContentTitle("TableSync link is on")
+            .setContentText("Orders and status updates are shared with nearby phones.")
             .setOngoing(true)
             .setContentIntent(openApp)
             .build()

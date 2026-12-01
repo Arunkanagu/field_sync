@@ -124,7 +124,8 @@ class MessageChannel(
     }
 
     companion object {
-        const val PROTOCOL_VERSION = 1
+        /** 3: TableSync (menu and orders). Older FieldSync phones are refused during HELLO. */
+        const val PROTOCOL_VERSION = 3
 
         private val PLAINTEXT_TYPES = setOf(
             MessageType.HELLO,

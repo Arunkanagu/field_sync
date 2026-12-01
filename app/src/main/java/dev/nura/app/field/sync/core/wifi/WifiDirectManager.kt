@@ -38,7 +38,8 @@ enum class PeerStatus(val label: String) {
     UNAVAILABLE("Unavailable"),
 }
 
-data class NearbyPeer(val name: String, val address: String, val status: PeerStatus)
+/** [isHosting]: the phone is the owner of a Wi-Fi Direct group, so joining it adds this phone to that link. */
+data class NearbyPeer(val name: String, val address: String, val status: PeerStatus, val isHosting: Boolean = false)
 
 /** Group information for an established Wi-Fi Direct connection. */
 data class P2pConnection(val isGroupOwner: Boolean, val groupOwnerAddress: InetAddress?)
@@ -97,6 +98,25 @@ class WifiDirectManager @Inject constructor(
         ContextCompat.registerReceiver(context, newReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         receiver = newReceiver
         _state.update { it.copy(isActive = true, channelLost = false) }
+        refreshConnection()
+    }
+
+    /**
+     * Asks for the current group. A group can outlive the app process (for example after an
+     * update or a crash); no CONNECTION_CHANGED broadcast arrives for it then, so without this
+     * the phones would stay grouped but never link.
+     */
+    fun refreshConnection() {
+        val manager = manager ?: return
+        val channel = channel ?: return
+        runCatching {
+            manager.requestConnectionInfo(channel) { info ->
+                val connection = info?.takeIf { it.groupFormed }?.let {
+                    P2pConnection(isGroupOwner = it.isGroupOwner, groupOwnerAddress = it.groupOwnerAddress)
+                }
+                if (connection != null) _state.update { it.copy(connection = connection) }
+            }
+        }
     }
 
     fun stop() {
@@ -124,17 +144,33 @@ class WifiDirectManager @Inject constructor(
         _state.update { it.copy(isDiscovering = false) }
     }
 
-    /** Sends a connection invitation; the other phone's user must accept it in the system dialog. */
+    /**
+     * Sends a connection invitation; the other phone's user must accept it in the system dialog.
+     * This phone asks to be a client, so the invited phone (usually the kitchen) becomes the
+     * Group Owner and other phones can join the same group.
+     */
     @SuppressLint("MissingPermission")
     suspend fun connect(deviceAddress: String) {
         requirePermissions()
         val (manager, channel) = requireChannel()
         val config = WifiP2pConfig().apply {
             this.deviceAddress = deviceAddress
+            groupOwnerIntent = 0
             @Suppress("DEPRECATION")
             wps.setup = WpsInfo.PBC
         }
         action { manager.connect(channel, config, it) }
+    }
+
+    /**
+     * Starts a group with this phone as its owner (the kitchen hosts the restaurant's link), so
+     * phones that connect to it join this group instead of forming one of their own.
+     */
+    @SuppressLint("MissingPermission")
+    suspend fun hostGroup() {
+        requirePermissions()
+        val (manager, channel) = requireChannel()
+        action { manager.createGroup(channel, it) }
     }
 
     suspend fun cancelConnect() {
@@ -160,7 +196,9 @@ class WifiDirectManager @Inject constructor(
             }
             WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION -> {
                 val list = IntentCompat.getParcelableExtra(intent, WifiP2pManager.EXTRA_P2P_DEVICE_LIST, WifiP2pDeviceList::class.java)
-                _state.update { it.copy(peers = list?.deviceList.orEmpty().map(::toPeer).sortedBy { peer -> peer.name }) }
+                val peers = list?.deviceList.orEmpty().map(::toPeer)
+                    .sortedWith(compareByDescending<NearbyPeer> { it.isHosting }.thenBy { it.name.lowercase() })
+                _state.update { it.copy(peers = peers) }
             }
             WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION -> {
                 val info = IntentCompat.getParcelableExtra(intent, WifiP2pManager.EXTRA_WIFI_P2P_INFO, WifiP2pInfo::class.java)
@@ -187,6 +225,7 @@ class WifiDirectManager @Inject constructor(
             WifiP2pDevice.AVAILABLE -> PeerStatus.AVAILABLE
             else -> PeerStatus.UNAVAILABLE
         },
+        isHosting = device.isGroupOwner,
     )
 
     private fun requirePermissions() {

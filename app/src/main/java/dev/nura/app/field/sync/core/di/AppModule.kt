@@ -16,23 +16,12 @@ import dagger.hilt.components.SingletonComponent
 import dev.nura.app.field.sync.core.database.AppDatabase
 import dev.nura.app.field.sync.core.database.RoomTransactionRunner
 import dev.nura.app.field.sync.core.database.TransactionRunner
-import dev.nura.app.field.sync.core.database.dao.AttendanceDao
-import dev.nura.app.field.sync.core.database.dao.AuditDao
-import dev.nura.app.field.sync.core.database.dao.EmployeeDao
-import dev.nura.app.field.sync.core.database.dao.JobDao
+import dev.nura.app.field.sync.core.database.dao.MenuDao
+import dev.nura.app.field.sync.core.database.dao.OrderDao
 import dev.nura.app.field.sync.core.database.dao.SyncDao
-import dev.nura.app.field.sync.core.database.dao.UserDao
 import dev.nura.app.field.sync.core.security.KeyWrapper
 import dev.nura.app.field.sync.core.security.KeystoreKeyWrapper
 import dev.nura.app.field.sync.core.serialization.GsonProvider
-import dev.nura.app.field.sync.data.repository.AttendanceRepositoryImpl
-import dev.nura.app.field.sync.data.repository.EmployeeRepositoryImpl
-import dev.nura.app.field.sync.data.repository.JobRepositoryImpl
-import dev.nura.app.field.sync.data.repository.UserRepositoryImpl
-import dev.nura.app.field.sync.domain.repository.AttendanceRepository
-import dev.nura.app.field.sync.domain.repository.EmployeeRepository
-import dev.nura.app.field.sync.domain.repository.JobRepository
-import dev.nura.app.field.sync.domain.repository.UserRepository
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import java.time.Clock
@@ -45,30 +34,22 @@ object AppModule {
     @Provides
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): AppDatabase =
+        // The earlier FieldSync data lives in a different file ("fieldsync.db") and is left untouched.
         Room.databaseBuilder(context, AppDatabase::class.java, AppDatabase.NAME).build()
 
     @Provides
-    fun provideUserDao(database: AppDatabase): UserDao = database.userDao()
+    fun provideMenuDao(database: AppDatabase): MenuDao = database.menuDao()
 
     @Provides
-    fun provideEmployeeDao(database: AppDatabase): EmployeeDao = database.employeeDao()
-
-    @Provides
-    fun provideAttendanceDao(database: AppDatabase): AttendanceDao = database.attendanceDao()
-
-    @Provides
-    fun provideJobDao(database: AppDatabase): JobDao = database.jobDao()
+    fun provideOrderDao(database: AppDatabase): OrderDao = database.orderDao()
 
     @Provides
     fun provideSyncDao(database: AppDatabase): SyncDao = database.syncDao()
 
     @Provides
-    fun provideAuditDao(database: AppDatabase): AuditDao = database.auditDao()
-
-    @Provides
     @Singleton
     fun providePreferencesDataStore(@ApplicationContext context: Context): DataStore<Preferences> =
-        PreferenceDataStoreFactory.create { context.preferencesDataStoreFile("device_settings") }
+        PreferenceDataStoreFactory.create { context.preferencesDataStoreFile("restaurant_profile") }
 
     @Provides
     @Singleton
@@ -84,19 +65,7 @@ object AppModule {
 
 @Module
 @InstallIn(SingletonComponent::class)
-abstract class RepositoryModule {
-
-    @Binds
-    abstract fun bindUserRepository(impl: UserRepositoryImpl): UserRepository
-
-    @Binds
-    abstract fun bindEmployeeRepository(impl: EmployeeRepositoryImpl): EmployeeRepository
-
-    @Binds
-    abstract fun bindAttendanceRepository(impl: AttendanceRepositoryImpl): AttendanceRepository
-
-    @Binds
-    abstract fun bindJobRepository(impl: JobRepositoryImpl): JobRepository
+abstract class BindingsModule {
 
     @Binds
     abstract fun bindTransactionRunner(impl: RoomTransactionRunner): TransactionRunner

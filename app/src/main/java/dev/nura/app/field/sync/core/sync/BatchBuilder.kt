@@ -1,8 +1,7 @@
 package dev.nura.app.field.sync.core.sync
 
-import dev.nura.app.field.sync.core.database.dao.AttendanceDao
-import dev.nura.app.field.sync.core.database.dao.EmployeeDao
-import dev.nura.app.field.sync.core.database.dao.JobDao
+import dev.nura.app.field.sync.core.database.dao.MenuDao
+import dev.nura.app.field.sync.core.database.dao.OrderDao
 import dev.nura.app.field.sync.core.database.dao.SyncDao
 import dev.nura.app.field.sync.core.database.entity.SyncStateEntity
 import dev.nura.app.field.sync.core.sync.RecordMappers.toDto
@@ -20,32 +19,32 @@ class OutgoingBatch(
     val recordCount: Int,
     /** Highest local change sequence in the batch; the cursor moves here once the peer acknowledges. */
     val lastSeq: Long,
+    /** Order id → version for an ORDER batch, so an Admin's acknowledgement can be recorded. */
+    val orderVersions: Map<String, Long> = emptyMap(),
 )
 
 /**
  * Builds incremental batches from the per-peer cursor in `sync_state`. Only acknowledged
- * batches advance the cursor, so an interrupted transfer resumes from the last committed batch.
+ * batches advance the cursor, so an interrupted link resumes from the last committed batch.
  */
 @Singleton
 class BatchBuilder @Inject constructor(
-    private val employeeDao: EmployeeDao,
-    private val attendanceDao: AttendanceDao,
-    private val jobDao: JobDao,
+    private val menuDao: MenuDao,
+    private val orderDao: OrderDao,
     private val syncDao: SyncDao,
     private val clock: Clock,
 ) {
 
     suspend fun nextBatch(localDeviceId: String, peerDeviceId: String, type: SyncEntityType): OutgoingBatch? {
         val cursor = syncDao.cursor(peerDeviceId, type) ?: 0L
+        var orderVersions = emptyMap<String, Long>()
         val (payload, seqs) = when (type) {
-            SyncEntityType.EMPLOYEE -> employeeDao.changedSince(cursor, BATCH_SIZE).let { records ->
-                DataBatchPayload(employees = records.map { it.toDto() }) to records.map { it.meta.changeSeq }
+            SyncEntityType.MENU -> menuDao.changedSince(cursor, BATCH_SIZE).let { records ->
+                DataBatchPayload(menuItems = records.map { it.toDto() }) to records.map { it.meta.changeSeq }
             }
-            SyncEntityType.ATTENDANCE -> attendanceDao.changedSince(cursor, BATCH_SIZE).let { records ->
-                DataBatchPayload(attendance = records.map { it.toDto() }) to records.map { it.meta.changeSeq }
-            }
-            SyncEntityType.JOB -> jobDao.changedSince(cursor, BATCH_SIZE).let { records ->
-                DataBatchPayload(jobs = records.map { it.toDto() }) to records.map { it.meta.changeSeq }
+            SyncEntityType.ORDER -> orderDao.changedSince(cursor, BATCH_SIZE).let { records ->
+                orderVersions = records.associate { it.id to it.meta.version }
+                DataBatchPayload(orders = records.map { it.toDto() }) to records.map { it.meta.changeSeq }
             }
         }
         if (seqs.isEmpty()) return null
@@ -53,6 +52,7 @@ class BatchBuilder @Inject constructor(
             payload = payload.copy(batchId = batchId(localDeviceId, type, seqs), entityType = type.name),
             recordCount = seqs.size,
             lastSeq = seqs.max(),
+            orderVersions = orderVersions,
         )
     }
 

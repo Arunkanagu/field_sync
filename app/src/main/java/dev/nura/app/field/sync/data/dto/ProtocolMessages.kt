@@ -1,6 +1,6 @@
 package dev.nura.app.field.sync.data.dto
 
-/** Message types of the FieldSync transfer protocol (project plan, section 8). */
+/** Message types of the TableSync link protocol. */
 enum class MessageType {
     /** Plain text: identity, nonce and ephemeral ECDH key. */
     HELLO,
@@ -69,9 +69,8 @@ data class SyncRequestPayload(
 data class DataBatchPayload(
     val batchId: String? = null,
     val entityType: String? = null,
-    val employees: List<EmployeeDto>? = null,
-    val attendance: List<AttendanceDto>? = null,
-    val jobs: List<JobDto>? = null,
+    val menuItems: List<MenuItemDto>? = null,
+    val orders: List<OrderDto>? = null,
 )
 
 data class BatchAckPayload(
